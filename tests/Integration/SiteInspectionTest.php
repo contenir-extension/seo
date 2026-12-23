@@ -14,7 +14,9 @@ use Contenir\Extension\Api\Testing\InMemoryHost;
 use Contenir\Extension\Api\Testing\MapUrlResolver;
 use Contenir\Extension\Api\Url\RecordReference;
 use Contenir\Extension\Seo\Inspect\Inspection;
+use Contenir\Extension\Seo\Inspect\InspectionMisses;
 use Contenir\Extension\Seo\Inspect\InspectionStore;
+use Contenir\Extension\Seo\Inspect\Miss;
 use Contenir\Extension\Seo\Inspect\RecordInspections;
 use Contenir\Extension\Seo\Inspect\Refreshed;
 use Contenir\Extension\Seo\Inspect\RenderingState;
@@ -124,6 +126,16 @@ final class SiteInspectionTest extends TestCase
     }
 
     #[Test]
+    public function aCheckAnEditorAsksForTriesARecordTheSiteGaveNoAnswerForAgain(): void
+    {
+        $this->seed();
+        $this->refresh();
+        $this->post(CheckHandler::NAME);
+
+        static::assertCount(2, $this->host->sitePosts());
+    }
+
+    #[Test]
     public function aFreshCheckAsksAgainWhatWasAskedFiveMinutesAgo(): void
     {
         $this->seed();
@@ -198,6 +210,17 @@ final class SiteInspectionTest extends TestCase
         static::assertEquals(new Refreshed(0, 0, true), $this->refresh());
     }
 
+    #[Test]
+    public function aRecordStillWaitingDoesNotStopTheOnesAfterIt(): void
+    {
+        $this->seed(2);
+        $this->refresh();
+        $this->misses()->save([self::SECTION . ':1' => $this->misses()->load()[self::SECTION . ':1']]);
+        $this->host->answerSite(SiteInspector::ENDPOINT, new SiteAnswer(200, self::HEAD));
+
+        static::assertEquals(new Refreshed(1, 0, true), $this->refresh());
+    }
+
     /**
      * @param array<string, string> $query
      */
@@ -208,6 +231,70 @@ final class SiteInspectionTest extends TestCase
         $this->seed();
 
         static::assertSame(302, $this->get('preview', $query)->getStatusCode());
+    }
+
+    #[Test]
+    public function aRecordThatWentUnansweredAgainWaitsLonger(): void
+    {
+        $this->seed();
+        $this->refresh();
+        $this->ageMisses(Miss::FIRST_WAIT);
+        $this->refresh();
+        $this->ageMisses(Miss::FIRST_WAIT);
+        $this->refresh();
+
+        static::assertCount(2, $this->host->sitePosts());
+    }
+
+    #[Test]
+    public function aRecordTheSiteAnswersForIsNoLongerKeptWaiting(): void
+    {
+        $this->seed();
+        $this->refresh();
+        $this->ageMisses(Miss::FIRST_WAIT);
+        $this->host->answerSite(SiteInspector::ENDPOINT, new SiteAnswer(200, self::HEAD));
+        $this->refresh();
+
+        static::assertSame([], $this->misses()->load());
+    }
+
+    #[Test]
+    public function aRecordTheSiteGaveNoAnswerForIsAskedAgainOnceItsWaitHasPassed(): void
+    {
+        $this->seed();
+        $this->refresh();
+        $this->ageMisses(Miss::FIRST_WAIT);
+        $this->refresh();
+
+        static::assertCount(2, $this->host->sitePosts());
+    }
+
+    #[Test]
+    public function aRecordTheSiteGaveNoAnswerForIsNotAskedAgainRightAway(): void
+    {
+        $this->seed();
+        $this->refresh();
+        $this->refresh();
+
+        static::assertCount(1, $this->host->sitePosts());
+    }
+
+    #[Test]
+    public function aRecordTheSiteGaveNoAnswerForIsNotCountedAgainWhileItWaits(): void
+    {
+        $this->seed(2);
+        $this->refresh();
+
+        static::assertEquals(new Refreshed(0, 0, true), $this->refresh());
+    }
+
+    #[Test]
+    public function aRecordWithNoPageIsLeftOutOfARefresh(): void
+    {
+        $this->seed(6);
+        $this->host->answerSite(SiteInspector::ENDPOINT, new SiteAnswer(200, self::HEAD));
+
+        static::assertEquals(new Refreshed(5, 0, true), $this->refresh());
     }
 
     #[Test]
@@ -443,6 +530,16 @@ final class SiteInspectionTest extends TestCase
                 $this->host->context('seo'),
             )->messages,
         );
+    }
+
+    #[Test]
+    public function theMissesSoFarAreKeptWhenTheTimeForAskingRunsOut(): void
+    {
+        $this->boot(new TickingClock(1));
+        $this->seed(3);
+        (new RecordInspections($this->host->context('seo')))->refresh(2);
+
+        static::assertSame([self::SECTION . ':1'], array_keys($this->misses()->load()));
     }
 
     #[Test]
@@ -752,6 +849,16 @@ final class SiteInspectionTest extends TestCase
         $this->store()->save($aged);
     }
 
+    private function ageMisses(int $seconds): void
+    {
+        $aged = [];
+        foreach ($this->misses()->load() as $key => $miss) {
+            $aged[$key] = new Miss($miss->at - $seconds, $miss->count);
+        }
+
+        $this->misses()->save($aged);
+    }
+
     private function boot(ClockInterface $clock): void
     {
         $http       = new Psr17Factory();
@@ -803,6 +910,11 @@ final class SiteInspectionTest extends TestCase
             '<seo type="project"><image>image_lg</image></seo>',
             ['title', 'meta_title', 'meta_description', 'description', 'image_lg'],
         );
+    }
+
+    private function misses(): InspectionMisses
+    {
+        return InspectionMisses::at($this->directory);
     }
 
     private function page(string $handler, array $query = []): DOMXPath
