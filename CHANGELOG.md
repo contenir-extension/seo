@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.8.2] - 2026-12-23
+
+### Fixed
+
+- A site that gives no answer for a record is no longer asked about it on every background run. The task that keeps the report's answers up to date asked again, each time it ran, for every record it had no answer for, so a site without the `/api/seo/inspect` endpoint (a 404) or one failing for a record was asked about every one of its records every fifteen minutes, indefinitely. A record with no answer now waits an hour, then six hours, then a day after each miss in a row, and an answer clears it. The wait is kept in `data/cache/contenir-seo-inspection-misses.json`, beside the answers. A check an editor asks for from the Overview still asks for all of them again.
+
 ## [0.8.1] - 2026-11-20
 
 ### Fixed
